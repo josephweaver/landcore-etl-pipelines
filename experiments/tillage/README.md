@@ -3,8 +3,12 @@
 Follow the [shared procedure](../README.md). These defaults apply unless
 an experiment documents an override.
 
-- Use the proportion of classified pixels in class 1. Verify the source
-  codebook and denominator before interpreting class 1 as low tillage.
+- Working convention for the 2005-2016 v2 delivery is 1 = low intensity
+  and 0 = high intensity. See `raw.lobell_tillage_rasters_v1` for the
+  Figure 7 check and remaining uncertainty about the numeric legend.
+  Divide class-1 share by the sum of class-0 and class-1 shares. Missing
+  proportions or a zero denominator give unknown. Check raw masks when
+  rebuilding and distinguish soybean map evidence from corn validation.
 - Classify observed shares above 0.5 as low tillage. Equality counts as high.
   Keep unknown years separate from known high tillage.
 - Count prior low-tillage years across crops, excluding the outcome year.

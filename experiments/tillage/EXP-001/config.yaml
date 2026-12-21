@@ -1,0 +1,18 @@
+experiment: EXP-001
+states: ['17','18','19','26','27','29','39','46','55']
+years: [2005, 2016]
+minimum_observations: 2
+fields_per_state: 2000
+threshold: 0.5
+seed: 1234
+folds: 5
+models:
+  M0: []
+  M1: [X]
+  M2: [X, D]
+controls: [vpd_kpa, nccpi, annual_rci, unknown_prior]
+# Also include state-year intercepts and a Gaussian field random intercept.
+partition: general-short
+time: '04:00:00'
+scratch: /mnt/scratch/weave151/experiments/tillage/EXP-001
+drive_root: gdrive:Data/Model_Output/Tillage/Experiments/EXP-001

@@ -40,10 +40,14 @@ list. Exclude documentation and the manifest itself. Check for changed,
 missing or extra files on reuse. A checksum detects changes but cannot
 restore overwritten data. Preserve referenced versions when refreshing sources.
 
-Keep descriptive metadata in a README.md inside the source directory or
-beside the archive. Create it when first using an undocumented source.
-Document known names, versions, publication dates, schema, variables, units
-and join keys there. Flag unresolved definitions instead of guessing.
+Use the YAML entries in `landcore-data-catalog/datasets/` for dataset
+definitions, units, join keys, lineage and unresolved questions. Add or
+reconcile missing entries during discovery. Reference the dataset IDs in
+the experiment config. Pin the catalog Git commit alongside the experiment
+commit before submission. Record resolved paths, archive members, checksums
+and any local transformations in the run manifest. Validate the actual
+columns and units against the selected representation at stage 02.
+Source-side READMEs can link to the catalog.
 
 Treat a shared `model_input` like any other Drive source. Reference its path
 and checksum in each consuming run and link its creation script at the

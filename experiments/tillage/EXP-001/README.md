@@ -10,3 +10,93 @@ Does the number of prior low-tillage years improve SCYM corn yield predictions b
 Fit three models with July VPD, NCCPI, corrected RCI, state-year effects and a field random intercept. M0 uses these controls alone. M1 adds $X_{it}$. M2 adds $D_{it}$ to M1.
 
 Use five field-level folds with seed 1234. Report training and test RMSE and MAE on identical splits across models. Report tillage coefficients with 95% confidence intervals.
+
+## Inputs
+
+Use [the catalog references](sources.yaml) from the December 19 pilot.
+Build history from the full tillage sequence before joining corn outcomes
+or restricting to years with corrected RCI. Join on tile and field, plus
+year where applicable. Use the separate complete-history RCI, matching
+T_year to the harvest year. Check unmatched keys and coverage by state
+and year. Validate VPD scale by source.
+
+## Corn yield
+
+Preserve `corn_yield_mean` and derive the response `corn_yield_bu_ac` once
+using the project conversion in `stage.scym_corn_field_year_v1`.
+
+```text
+corn_yield_bu_ac = corn_yield_mean / 100 * 0.51 * 1000 / 25.4 / 2.47105
+```
+
+The harvest index is fixed at 0.51. Check that 2,000 stored units give
+162.511808 bu/ac, zero stays zero and missing values remain missing.
+Report yield predictions, tillage contrasts, RMSE and MAE in bu/ac.
+Round only for display.
+
+## Pilot population and model
+
+Use 2005-2016 in IL, IN, IA, MI, MN, MO, OH, SD and WI. Select up to
+2,000 fields per state after requiring at least two eligible corn years.
+Use all eligible observations on sampled fields. No county-size exclusion.
+This selection can differ from the December pilot, which sampled before
+matching RCI. Save the selected fields and folds for later experiments.
+
+M0 includes July VPD in kPa, corn NCCPI, annual corrected RCI, the number
+of unknown prior years, a fixed intercept per state-year and a random field
+intercept. M1 adds X. M2 adds X and D to M0. D counts prior observed low
+years across all crops, including nonconsecutive years. Each calendar year
+since 2005 without a usable classification contributes to the unknown count.
+Exclude missing current classifications. At fixed state-year and unknown
+count, one additional low year replaces one known high year.
+
+Fit Gaussian models by maximum likelihood. Use county-clustered 95% intervals.
+Fold 0 fits all sampled fields for coefficients and AIC/BIC. Folds 1-5
+estimate conditional training errors and unseen-field test errors. Pool
+errors by observation. The primary comparison is M2 versus M1 on the same
+test rows. This estimates predictive value, not a causal adoption effect.
+
+## Running the pilot
+
+The Python-only workflow uses Python 3.12.14 and uv.lock. From this directory
+run the local synthetic test and preview the 18 tasks.
+
+```bash
+bash setup.sh
+.venv/bin/python smoke.py
+.venv/bin/python schedule.py --dry-run --run-id 2026-12-21-run01
+```
+
+On Windows use `uv sync --frozen --python 3.12.14` and
+`.venv\Scripts\python.exe`. The smoke test mocks Drive transfers. It includes
+one deliberately failed inventory check and a warning for unknown history.
+
+On HPCC, use clean published checkouts on shared storage, run setup.sh and
+set CATALOG to the absolute path of the pinned landcore-data-catalog checkout.
+Set RCLONE to the executable if it is outside PATH. The gdrive remote must
+be configured unless EXP_INPUT_CACHE points to a local mirror containing
+the same Data/ETL paths. Stage 00 verifies the same catalog hashes in either
+case. Use a fresh ID and keep both checkouts fixed while jobs run.
+
+```bash
+run=2026-12-21-run01
+.venv/bin/python schedule.py --run-id "$run" --catalog "$CATALOG" --submit --prepare-only
+.venv/bin/python schedule.py --run-id "$run" --status
+# After reviewing validation/input_validation.json and input/*.csv
+.venv/bin/python schedule.py --run-id "$run" --catalog "$CATALOG" --resume
+# After reviewing results/report.pdf and confirming drive_root in config.yaml
+.venv/bin/python schedule.py --run-id "$run" --catalog "$CATALOG" --resume --archive
+```
+
+Each model-fold worker runs stages 03-06 sequentially in one Slurm array
+element. Stages 00-02 and 07-08 run separately. Retry failed tasks with
+`--retry-failed` after the previous jobs finish. Archive verification writes
+`verified.json` in scratch. Keep scratch until verification succeeds.
+
+## Review before interpretation
+
+Check the producer legend for class orientation, the suitability of the
+soybean-trained mapping for corn, missing history by state and year, and
+the scale of both VPD sources. Inspect extreme yields and coverage losses
+before changing exclusion rules. The pilot uses all finite nonnegative
+yields, including zero. See the [shared procedure](../../README.md).
