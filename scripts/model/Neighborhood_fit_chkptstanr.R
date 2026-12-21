@@ -7,8 +7,8 @@
 # Neighborhood_fit_chkptstanr.R
 #
 # Purpose:
-# Fit a Gaussian brms model for field-level yield using chkptstanr so a long
-# Stan run can be checkpointed, resumed, and partially summarized if needed.
+# Fit a Gaussian brms model for field-level yield using either uninterrupted
+# centered CmdStan sampling or the legacy resumable chkptstanr sampler.
 #
 # Required inputs:
 # 1. <data_csv>
@@ -44,6 +44,7 @@
 # 18. [data_scope]
 # 19. [focal_fips]
 # 20. [adapt_delta]
+# 21. [sampling_mode]: checkpointed (legacy default) or direct_centered
 #
 # Main outputs:
 # - output_model_rds when all checkpoints are complete
@@ -72,7 +73,6 @@
 library(tidyverse)
 library(brms)
 library(cmdstanr)
-library(chkptstanr)
 library(posterior)
 library(jsonlite)
 
@@ -86,7 +86,7 @@ if (length(args) < 2) {
       "Rscript Neighborhood_fit_chkptstanr.R <data_csv> <checkpoint_dir> [output_model_rds] [fit_summary_json]",
       "[iter_warmup] [iter_sampling] [iter_per_chkpt] [chains] [seed] [stop_after] [reset]",
       "[wall_clock_limit_seconds] [wall_clock_margin_seconds] [model_variant] [year_reference] [year_effect] [year_trend_origin]",
-      "[data_scope] [focal_fips] [adapt_delta]"
+      "[data_scope] [focal_fips] [adapt_delta] [sampling_mode]"
     )
   )
 }
@@ -136,9 +136,33 @@ adapt_delta <- if (length(args) >= 20 && nzchar(args[20])) as.numeric(args[20]) 
 if (is.na(adapt_delta) || adapt_delta <= 0 || adapt_delta >= 1) {
   stop("adapt_delta must be a number strictly between 0 and 1")
 }
+sampling_mode <- if (length(args) >= 21 && nzchar(args[21])) args[21] else "checkpointed"
+if (!sampling_mode %in% c("checkpointed", "direct_centered")) {
+  stop("sampling_mode must be checkpointed or direct_centered")
+}
+if (sampling_mode == "direct_centered") {
+  if (year_effect %in% c("random", "random_trend")) {
+    stop("direct_centered currently supports fixed or trend year effects only")
+  }
+  if (!is.null(stop_after) || reset) {
+    stop("direct_centered requires a fresh output directory and does not accept stop_after/reset")
+  }
+  if (any(!is.finite(c(iter_warmup, iter_sampling, chains))) ||
+      iter_warmup < 1L || iter_sampling < 4L || chains < 2L) {
+    stop("direct_centered requires positive warmup, at least 4 sampling iterations and 2 chains")
+  }
+  if (length(list.files(checkpoint_dir, all.files = TRUE, no.. = TRUE)) ||
+      file.exists(output_model_rds) || file.exists(fit_summary_json)) {
+    stop("direct_centered refuses existing outputs; use a fresh fit_root for a new run")
+  }
+}
 
 # chkptstanr saves progress in chunks, so we can resume a long Stan run later.
 expected_checkpoints <- as.integer(ceiling((iter_warmup + iter_sampling) / iter_per_chkpt))
+if (sampling_mode == "direct_centered") expected_checkpoints <- NULL
+completed_checkpoints <- NULL
+direct_diagnostics <- NULL
+response_offset <- 0
 status_file <- file.path(checkpoint_dir, "run_status.txt")
 checkpoint_file <- file.path(checkpoint_dir, "checkpoint.json")
 target_iter <- iter_warmup + iter_sampling
@@ -423,6 +447,7 @@ message("Expected checkpoints: ", expected_checkpoints)
 write_fit_summary <- function(status_text, final_fit_path = NULL, partial_draws_path = NULL, partial_summary_path = NULL) {
   fit_summary <- list(
     input_csv = normalizePath(dat_path, winslash = "/", mustWork = FALSE),
+    input_md5 = unname(tools::md5sum(dat_path)),
     checkpoint_dir = normalizePath(checkpoint_dir, winslash = "/", mustWork = FALSE),
     output_model_rds = normalizePath(output_model_rds, winslash = "/", mustWork = FALSE),
     fit_summary_json = normalizePath(fit_summary_json, winslash = "/", mustWork = FALSE),
@@ -431,9 +456,16 @@ write_fit_summary <- function(status_text, final_fit_path = NULL, partial_draws_
     unique_tile_field_count = dplyr::n_distinct(this_county_dat$tile_field_ID),
     focal_fips = sort(unique(this_county_dat$FIPS)),
     model_variant = model_variant,
+    sampling_mode = sampling_mode,
+    response_offset = response_offset,
+    diagnostics = direct_diagnostics,
     data_scope = data_scope,
     requested_focal_fips = focal_fips,
     adapt_delta = adapt_delta,
+    chains = chains,
+    iter_warmup = iter_warmup,
+    iter_sampling = iter_sampling,
+    seed = seed,
     year_reference = year_reference,
     year_effect = year_effect,
     year_trend_origin = year_trend_origin,
@@ -446,7 +478,7 @@ write_fit_summary <- function(status_text, final_fit_path = NULL, partial_draws_
     partial_draws_path = if (is.null(partial_draws_path)) NULL else normalizePath(partial_draws_path, winslash = "/", mustWork = FALSE),
     partial_summary_path = if (is.null(partial_summary_path)) NULL else normalizePath(partial_summary_path, winslash = "/", mustWork = FALSE),
     note = paste0(
-      "Checkpointed neighborhood fit uses model_variant=", model_variant,
+      sampling_mode, " neighborhood fit uses model_variant=", model_variant,
       ", year_effect=", year_effect,
       ", and data_scope=", data_scope, "."
     )
@@ -454,6 +486,37 @@ write_fit_summary <- function(status_text, final_fit_path = NULL, partial_draws_
   write_json(fit_summary, fit_summary_json, auto_unbox = TRUE, pretty = TRUE)
 }
 
+if (sampling_mode == "direct_centered") {
+  script_file <- sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE)[1])
+  source(file.path(dirname(normalizePath(script_file)), "direct_centered_fit.R"))
+  write_checkpoint("running", 0L)
+  write_status("running uninterrupted sampling")
+  tryCatch({
+    result <- fit_direct_centered(formula, this_county_dat, prior, checkpoint_dir,
+                                  chains, iter_warmup, iter_sampling, seed, adapt_delta)
+    response_offset <- result$response_offset
+    direct_diagnostics <- result$diagnostics
+    saveRDS(result$fit, file.path(checkpoint_dir, "fit.rds"))
+    saveRDS(result$fit, output_model_rds)
+    readr::write_csv(
+      as_tibble(as.data.frame(summary(result$fit)$fixed), rownames = "term"),
+      file.path(checkpoint_dir, "fit_summary.csv")
+    )
+    write_fit_summary("process complete.", final_fit_path = output_model_rds)
+    write_checkpoint("complete", target_iter)
+    write_status("process complete.")
+  },
+    error = function(e) {
+      write_checkpoint("failed", 0L)
+      write_status(paste("failed:", conditionMessage(e)))
+      write_fit_summary(paste("failed:", conditionMessage(e)))
+      stop(e)
+    }
+  )
+  quit(save = "no", status = 0L)
+}
+
+library(chkptstanr)
 # stop_after is a hard iteration cap for this invocation. This permits a
 # warmup-only invocation (for example, stop_after == iter_warmup) whose saved
 # Stan state can be resumed by a later invocation.

@@ -39,6 +39,10 @@ Use the pinned GORC version or commit listed in `GORC_VERSION.md`.
 
 ## Current contents
 
+- Risk-model fitting: [direct centered sampler and running instructions](scripts/model/README.md).
+  The [October 1 production pilot](docs/direct_centered_pilot_2026-10-01.md) records
+  county diagnostics, preserved artifacts, and current deployment status.
+
 - Initial import includes Yanroy-related assets from `research-etl`.
 - Lobell corn yield pipelines are complete for both:
   - raw download staging
