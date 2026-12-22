@@ -167,12 +167,18 @@ def test():
     c.close()
     import shutil
 
-    from run02 import select_panel
+    from run03 import select_panel
 
     for name in ("population.parquet", "history.parquet"):
         shutil.copyfile(Path("input") / name, Path("raw") / name)
     C.pop("expected_population", None)
     select_panel()
+    # 2006 is missing, 2005 was low, and 2007-2010 were high.
+    conn = db()
+    assert conn.sql(
+        "select X,til_1_Tminus5,til_NA_Tminus4,til_1_Tminus4,til_1_Tminus3 from 'input/population.parquet' where id='t17_0' and yr=2010"
+    ).fetchone() == (0, 1, 1, 0, 0)
+    conn.close()
     stage(2)
     for j in range(len(TASKS)):
         for i in range(3, 7):

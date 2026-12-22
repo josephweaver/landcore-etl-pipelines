@@ -2,7 +2,23 @@
 
 Establish a SCYM corn baseline for comparison with later models. Follow the [tillage defaults](../README.md).
 
-## Run02 | Historical share versus count
+## Run03 | Five calendar lags
+
+Continue the same baseline comparison on 2010-2016 outcomes using run03.py
+and the frozen run01 sources. Keep N >= 3 across all prior years and require
+two remaining outcomes per field. Reuse folds. Expect 68,635 observations,
+17,570 fields and 648 counties. Refit M0-M3 alongside M4.
+
+M4 uses X for til_1_T and drops the identically zero current missing flag.
+For k = 1 through 5, include til_1_Tminus{k} and til_NA_Tminus{k} across all
+crops, with known high tillage as the reference. Count older unknown years
+separately. Keep the other M0 controls. Inspect lag correlations, compare
+test RMSE and MAE, and use a county-clustered Wald F test for equal prior
+coefficients. Report covariance-based sums for the five prior years and
+for all six years. M2 includes older history, so this test concerns only
+the five lags in M4. This is a predictive baseline, not causal inference.
+
+## Run02 | Historical share versus count (commit 878402e)
 
 Freeze the run01 parent files using the SHA-256 digests in config.yaml.
 Run run02.py for stages 00-02 together. It checks the parent snapshots,
@@ -73,12 +89,12 @@ test rows. This estimates predictive value, not a causal adoption effect.
 ## Running the pilot
 
 The Python-only workflow uses Python 3.12.14 and uv.lock. From this directory
-run the local synthetic test and preview the 24 tasks.
+run the local synthetic test and preview the 30 tasks.
 
 ```bash
 bash setup.sh
 .venv/bin/python smoke.py
-.venv/bin/python schedule.py --dry-run --run-id 2026-12-21-run02
+.venv/bin/python schedule.py --dry-run --run-id 2026-12-22-run03
 ```
 
 On Windows use `uv sync --frozen --python 3.12.14` and
@@ -93,7 +109,7 @@ the same Data/ETL paths. Stage 00 verifies the same catalog hashes in either
 case. Use a fresh ID and keep both checkouts fixed while jobs run.
 
 ```bash
-run=2026-12-21-run02
+run=2026-12-22-run03
 .venv/bin/python schedule.py --run-id "$run" --catalog "$CATALOG" --submit --prepare-only
 .venv/bin/python schedule.py --run-id "$run" --status
 # After reviewing validation/input_validation.json and input/*.csv

@@ -32,10 +32,25 @@ def select_panel():
     c.execute(f"""create table parent as select *, yr-{start_year}-unknown_prior as N
         from 'raw/population.parquet'""")
     c.execute(f"""create table valid as select *, D/N as H from parent
-        where N >= {C["minimum_history"]}""")
-    c.execute(f"""create table panel as from valid
-        qualify count(*) over(partition by id)>={C["minimum_observations"]}
-        order by id,yr""")
+        where N >= {C["minimum_history"]} and yr >= {C["first_outcome"]}""")
+    # Join on calendar years, never on the preceding corn observation.
+    c.execute(f"""create temp view history as select id,yr,
+        case when p0 between 0 and 1 and p1 between 0 and 1 and p0+p1>0
+        then (p1/(p0+p1)>{C["threshold"]})::int end as low
+        from 'raw/history.parquet' """)
+    cols, joins = [], []
+    for k in range(1, 6):
+        joins.append(f"left join history h{k} on h{k}.id=v.id and h{k}.yr=v.yr-{k}")
+        cols.extend(
+            [
+                f"coalesce(h{k}.low,0) as til_1_Tminus{k}",
+                f"(h{k}.low is null)::int as til_NA_Tminus{k}",
+            ]
+        )
+    c.execute(f"""create table panel as select v.*, {",".join(cols)}
+        from valid v {" ".join(joins)}
+        qualify count(*) over(partition by v.id)>={C["minimum_observations"]}
+        order by v.id,v.yr""")
     counts = []
     for table in ("parent", "valid", "panel"):
         counts.append(

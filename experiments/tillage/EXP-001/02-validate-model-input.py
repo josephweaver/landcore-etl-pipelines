@@ -39,6 +39,15 @@ def validate():
         counts = indicator.groupby(level=0).cumsum() - indicator.astype(int)
         expected = counts.reindex(pd.MultiIndex.from_frame(x[["id", "yr"]]))
         require(np.array_equal(x[label], expected.to_numpy()), label + " mismatch")
+    require(x.yr.min() >= lo + 5, "Insufficient calendar window")
+    for k in range(1, 6):
+        keys = pd.MultiIndex.from_arrays([x.id, x.yr - k])
+        for label, indicator in [("1", low), ("NA", ~valid)]:
+            term = f"til_{label}_Tminus{k}"
+            require(np.array_equal(x[term], indicator.reindex(keys).to_numpy()), term)
+    terms = C["models"]["M4"] + ["unknown_prior"]
+    x[terms].corr().to_csv("validation/lag_correlations.csv")
+    x.groupby(["st", "yr"])[terms].mean().to_csv("validation/lag_coverage.csv")
     fields = x.groupby("id")
     require(
         fields.size().min() >= C["minimum_observations"]
@@ -47,7 +56,7 @@ def validate():
     )
     parent = db().execute("from 'raw/population.parquet'").df()
     n = parent.yr - lo - parent.unknown_prior
-    valid = parent[n >= C["minimum_history"]]
+    valid = parent[(n >= C["minimum_history"]) & (parent.yr >= C["first_outcome"])]
     expected = valid[
         valid.groupby("id").id.transform("size") >= C["minimum_observations"]
     ]

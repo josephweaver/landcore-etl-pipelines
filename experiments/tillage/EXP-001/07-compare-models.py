@@ -69,7 +69,7 @@ def compare():
         pdf.setFont("Helvetica", size)
         pdf.drawString(40, y, s)
 
-    line(748, "EXP-001    /    SCYM corn tillage    /    Run 02", 21)
+    line(748, "EXP-001    /    SCYM corn tillage    /    Run 03", 21)
     line(
         714,
         f"{warns[0]['fields']:,} fields     {warns[0]['rows']:,} observations     {warns[0]['counties']} counties",
@@ -86,7 +86,7 @@ def compare():
     )
     for i, (m, r) in enumerate(summary.iterrows()):
         row(
-            630 - i * 19,
+            634 - i * 17,
             [m]
             + [
                 f"{r[k]:.3f}"
@@ -101,44 +101,109 @@ def compare():
             ],
         )
     line(
-        550,
+        540,
         "Training includes fitted field intercepts. Test predictions use zero field effects.",
         10,
     )
-    line(532, "AIC and BIC use the full-sample maximum likelihood fits.", 10)
-    line(495, "Full-sample contrasts   |   County-clustered 95% intervals", 14)
-    y = 465
-    for r in b[b.term.isin(["X", "D", "H"])].itertuples():
-        term = {
-            "X": "Current low vs high",
-            "D": "Per prior low year",
-            "H": "Prior share, 0 to 100%",
-        }[r.term]
-        line(
-            y,
-            f"{r.model}   {term}     {r.estimate:+.3f}   [{r.lower:+.3f}, {r.upper:+.3f}] bu/ac",
+    line(523, "AIC and BIC use the full-sample maximum likelihood fits.", 10)
+    from scipy.stats import f, t
+
+    fit = read("fits/M4-0.json")
+    keys = C["models"]["M4"]
+    cov = np.array(fit["lag_covariance"])
+    pd.DataFrame(cov, index=keys, columns=keys).to_csv("results/lag_covariance.csv")
+    coef = b.query("model=='M4'").set_index("term").loc[keys, "estimate"].to_numpy()
+    df = fit["counties"] - 1
+
+    def contrast(weights):
+        estimate = weights @ coef
+        se = np.sqrt(weights @ cov @ weights)
+        half = t.ppf(0.975, df) * se
+        return {
+            "estimate": estimate,
+            "se": se,
+            "lower": estimate - half,
+            "upper": estimate + half,
+        }
+
+    contrasts = pd.DataFrame(
+        {
+            "prior_five": contrast(np.eye(len(keys))[1:6].sum(axis=0)),
+            "current_and_prior_five": contrast(np.eye(len(keys))[:6].sum(axis=0)),
+        }
+    ).T
+    contrasts.to_csv("results/contrasts.csv")
+    # Four adjacent differences span the equal-lag null. Exclude current X.
+    R = np.diff(np.eye(len(keys))[1:6], axis=0)
+    diff = R @ coef
+    stat = float(diff @ np.linalg.solve(R @ cov @ R.T, diff) / 4)
+    prob = float(f.sf(stat, 4, df))
+    line(490, "M4   /   Low versus high tillage by calendar year", 15)
+    line(469, "Adjusted associations in bu/ac with county-clustered 95% intervals", 10)
+
+    def interval(r):
+        return f"{r.estimate:+.3f}     [{r.lower:+.3f}, {r.upper:+.3f}]"
+
+    for i, key in enumerate(keys[:6]):
+        r = b[(b.model == "M4") & (b.term == key)].iloc[0]
+        line(442 - 22 * i, "Current year" if i == 0 else f"T - {i}")
+        pdf.setStrokeColorRGB(0.12, 0.37, 0.5)
+        y = 446 - 22 * i
+        pdf.drawString(358, y - 4, interval(r))
+        scale = 120 / max(
+            1,
+            b[b.model.eq("M4") & b.term.isin(keys[:6])][["lower", "upper"]]
+            .abs()
+            .max()
+            .max(),
         )
-        y -= 17
+        pdf.setLineWidth(0.6)
+        pdf.line(218, y - 9, 218, y + 9)
+        pdf.setLineWidth(1.7)
+        pdf.line(218 + r.lower * scale, y, 218 + r.upper * scale, y)
+        pdf.circle(218 + r.estimate * scale, y, 2.7, fill=1)
+    line(301, "Five prior years combined     " + interval(contrasts.iloc[0]))
+    line(280, "Current plus five prior years     " + interval(contrasts.iloc[1]))
     line(
-        375,
-        "All models adjust for July VPD, soil productivity, annual RCI, unknown prior years and state-year.",
+        249,
+        f"Equal prior coefficients    |    Wald F(4, {df}) = {stat:.3f}     p = {prob:.4g}",
+        12,
+    )
+    delta = summary.loc["M4", "RMSE_test"] - summary.loc["M2", "RMSE_test"]
+    line(220, f"M4 minus M2 test RMSE    {delta:+.4f} bu/ac. Negative favors M4.", 11)
+    line(
+        188,
+        "All models include July VPD, soil productivity, annual RCI, state-year and field effects.",
         10,
     )
     line(
-        355,
-        "Associations only. History starts in 2005. At least three observed prior years are required.",
+        171,
+        "M4 separates unknown years at each lag and counts older missing years separately.",
         10,
     )
-    delta = summary.loc["M2", "RMSE_test"] - summary.loc["M1", "RMSE_test"]
     line(
-        320,
-        f"Adding duration changed test RMSE by {delta:+.4f} bu/ac relative to M1.",
-        13,
+        154,
+        "History begins in 2005. At least three classified prior years are required across all history.",
+        10,
     )
-    share = summary.loc["M3", "RMSE_test"] - summary.loc["M2", "RMSE_test"]
-    line(298, f"M3 minus M2 test RMSE is {share:+.4f} bu/ac. Negative favors M3.", 11)
-    line(265, f"Validation warnings ({len(warnings)})", 13)
-    y = 240
+    line(
+        137,
+        "These associations mix within-field and between-field differences. Causality is unresolved.",
+        10,
+    )
+    line(
+        100,
+        f"Validation warnings by task    {len(warnings)}   /   See page 2 for details.",
+        10,
+    )
+    pdf.showPage()
+    line(744, "Run 03    /    Validation notes", 18)
+    line(
+        718,
+        "Counts cover all rows in each task. A single field-year can recur across training folds.",
+        10,
+    )
+    y = 684
     for w in warnings:
         if y < 40:
             pdf.showPage()
@@ -148,8 +213,11 @@ def compare():
     pdf.save()
     return {
         "warnings": warnings,
-        "duration_rmse_delta": float(delta),
-        "share_vs_count_rmse_delta": float(share),
+        "lag_equality_F": stat,
+        "df1": 4,
+        "df2": df,
+        "p_value": prob,
+        "M4_minus_M2_RMSE": float(delta),
     }
 
 

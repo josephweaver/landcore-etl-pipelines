@@ -3,7 +3,8 @@ states: ['17','18','19','26','27','29','39','46','55']
 years: [2005, 2016]
 minimum_observations: 2
 minimum_history: 3
-expected_population: [73442, 17602, 648]
+first_outcome: 2010
+expected_population: [68635, 17570, 648]
 parent_run: 2026-12-21-run01
 parent_sha256:
   population.parquet: e5baabbc0d5afb5924b6e6efbba33d8779417766caf95dcb268e4f9bf37a5ac1
@@ -17,6 +18,7 @@ models:
   M1: [X]
   M2: [X, D]
   M3: [X, H]
+  M4: [X, til_1_Tminus1, til_1_Tminus2, til_1_Tminus3, til_1_Tminus4, til_1_Tminus5, til_NA_Tminus1, til_NA_Tminus2, til_NA_Tminus3, til_NA_Tminus4, til_NA_Tminus5]
 controls: [vpd_kpa, nccpi, annual_rci, unknown_prior]
 # Also include state-year intercepts and a Gaussian field random intercept.
 partition: general-short

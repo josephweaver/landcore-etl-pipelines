@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from common import gate, read, require, start, task
+from common import C, gate, read, require, start, task
 from models import data
 
 
@@ -13,6 +13,13 @@ def validate():
         f["model"] == model and f["fold"] == fold and list(b.term) == list(x.columns),
         "Wrong fit",
     )
+    if model == "M4":
+        cov = np.array(f["lag_covariance"])
+        se = b.set_index("term").loc[C["models"]["M4"], "se"].to_numpy()
+        require(
+            np.allclose(cov.diagonal(), se**2) and np.linalg.eigvalsh(cov).min() > 0,
+            "Lag covariance",
+        )
     require(f["n"] == int((d.fold != fold).sum()), "Training row count")
     require(
         set(f["field_effect"]) == set(d.id[d.fold != fold]), "Training field mismatch"

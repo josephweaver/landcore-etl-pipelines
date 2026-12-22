@@ -17,6 +17,12 @@ def data(model):
     # Full state-year coding without a global intercept.
     groups = pd.get_dummies(d.st + "_" + d.yr.astype(str), prefix="sy", dtype=float)
     x = pd.concat([groups, d[C["controls"] + C["models"][model]]], axis=1)
+    if model == "M4":
+        # Same adjustment span as total unknown count plus five flags.
+        # This parameterization gives each flag a direct high-tillage reference.
+        x["unknown_older"] = d.unknown_prior - d[C["models"]["M4"][6:]].sum(axis=1)
+        x = x.drop(columns="unknown_prior")
+        require(x.unknown_older.min() >= 0, "Older history")
     return d, x.astype(float)
 
 
@@ -71,7 +77,13 @@ def fit(d, x):
             "upper": beta + width,
         }
     )
+    keys = C["models"]["M4"]
+    extras = {}
+    if set(keys) <= set(x.columns):
+        z = influence[:, x.columns.get_indexer(keys)]
+        extras["lag_covariance"] = (z.T @ z * g / (g - 1)).tolist()
     return {
+        **extras,
         "coefficients": coefs.to_dict("records"),
         "field_effect": dict(zip(fields, u.tolist())),
         "residual_variance": var,
