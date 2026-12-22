@@ -5,6 +5,58 @@ import numpy as np
 from common import C, db, gate, read, require, start
 
 
+def lag_diagnostics(x):
+    """Raw associations and multivariable VIFs for the fixed M4 design."""
+    import pandas as pd
+
+    terms = C["models"]["M4"]
+    indicators = x[terms].astype(float)
+    indicators.cov().to_csv("validation/lag_covariance.csv")
+    corr = indicators.corr()
+    corr.to_csv("validation/lag_correlations.csv")
+    pairs = pd.DataFrame(
+        [(a, b, corr.loc[a, b]) for i, a in enumerate(terms) for b in terms[i + 1 :]],
+        columns=["a", "b", "r"],
+    )
+    pairs["abs_r"] = pairs.r.abs()
+    pairs.sort_values("abs_r", ascending=False).to_csv(
+        "validation/lag_pairs.csv", index=False
+    )
+    rows = []
+    for fold in range(C["folds"] + 1):
+        d = x.loc[x.fold != fold]
+        z = (
+            d[terms + [k for k in C["controls"] if k != "unknown_prior"]]
+            .astype(float)
+            .copy()
+        )
+        z["unknown_older"] = d.unknown_prior - d[terms[6:]].sum(axis=1)
+        # Partial out state-year intercepts before inverting the cross-product.
+        # The numerator remains total centered SS, as in ordinary fixed-design VIF.
+        w = z - z.groupby([d.st, d.yr]).transform("mean")
+        scale = np.linalg.norm(w, axis=0)
+        require((scale > 0).all(), f"Constant within state-year in fold {fold}")
+        gram = (w / scale).T @ (w / scale)
+        require(
+            np.linalg.matrix_rank(gram) == len(z.columns), f"Singular M4 fold {fold}"
+        )
+        vif = np.diag(np.linalg.inv(gram)) * ((z - z.mean()) ** 2).sum() / scale**2
+        rows.extend((fold, name, float(vif[name])) for name in z.columns)
+    table = pd.DataFrame(rows, columns=["fold", "term", "VIF"])
+    table.to_csv("validation/lag_vif.csv", index=False)
+    peak = table[table.term.isin(terms)].sort_values("VIF").iloc[-1]
+    flags = []
+    if pairs.abs_r.max() >= 0.8:
+        flags.append("Absolute lag correlation >= 0.8")
+    if peak.VIF >= 5:
+        flags.append(f"High lag VIF {peak.VIF:.2f} for {peak.term} in fold {peak.fold}")
+    return {
+        "max_abs_r": float(pairs.abs_r.max()),
+        "max_lag_vif": float(peak.VIF),
+        "warnings": flags,
+    }
+
+
 def validate():
     require(read("validation/assembly.json")["status"] == "PASS", "Assembly failed")
     x = db().execute("from 'input/population.parquet'").df()
@@ -46,7 +98,7 @@ def validate():
             term = f"til_{label}_Tminus{k}"
             require(np.array_equal(x[term], indicator.reindex(keys).to_numpy()), term)
     terms = C["models"]["M4"] + ["unknown_prior"]
-    x[terms].corr().to_csv("validation/lag_correlations.csv")
+    diagnostics = lag_diagnostics(x)
     x.groupby(["st", "yr"])[terms].mean().to_csv("validation/lag_coverage.csv")
     fields = x.groupby("id")
     require(
@@ -109,7 +161,9 @@ def validate():
         "rows": len(x),
         "fields": fields.ngroups,
         "counties": x.FIPS.nunique(),
-        "warnings": ["Some prior years are unknown"] if x.unknown_prior.any() else [],
+        **diagnostics,
+        "warnings": diagnostics["warnings"]
+        + (["Some prior years are unknown"] if x.unknown_prior.any() else []),
     }
 
 

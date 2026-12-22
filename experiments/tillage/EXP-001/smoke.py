@@ -180,6 +180,9 @@ def test():
     ).fetchone() == (0, 1, 1, 0, 0)
     conn.close()
     stage(2)
+    assert pd.read_csv("validation/lag_pairs.csv").shape[0] == 55
+    assert pd.read_csv("validation/lag_covariance.csv", index_col=0).shape == (11, 11)
+    assert pd.read_csv("validation/lag_vif.csv").VIF.min() >= 1 - 1e-8
     for j in range(len(TASKS)):
         for i in range(3, 7):
             stage(i, j)

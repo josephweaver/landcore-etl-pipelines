@@ -18,6 +18,13 @@ coefficients. Report covariance-based sums for the five prior years and
 for all six years. M2 includes older history, so this test concerns only
 the five lags in M4. This is a predictive baseline, not causal inference.
 
+Stage 02 saves raw sample covariance and Pearson correlations for the 11
+indicators, ranked pairs, and fixed-design VIFs on all data and each training
+fold. VIFs account for state-year intercepts, other indicators and controls.
+Flag absolute r >= 0.80 or indicator VIF >= 5 for review. Reject rank loss.
+These are screening thresholds. No automatic term selection. The input
+covariance matrix differs from the fitted coefficient covariance in results.
+
 ## Run02 | Historical share versus count (commit 878402e)
 
 Freeze the run01 parent files using the SHA-256 digests in config.yaml.

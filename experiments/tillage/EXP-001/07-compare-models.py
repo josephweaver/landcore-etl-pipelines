@@ -203,7 +203,12 @@ def compare():
         "Counts cover all rows in each task. A single field-year can recur across training folds.",
         10,
     )
-    y = 684
+    line(
+        694,
+        f"Lag diagnostics    |    Maximum absolute r = {warns[0]['max_abs_r']:.3f}     Maximum indicator VIF = {warns[0]['max_lag_vif']:.2f}",
+        11,
+    )
+    y = 663
     for w in warnings:
         if y < 40:
             pdf.showPage()
