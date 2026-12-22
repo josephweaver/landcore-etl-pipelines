@@ -2,6 +2,20 @@
 
 Establish a SCYM corn baseline for comparison with later models. Follow the [tillage defaults](../README.md).
 
+## Run02 | Historical share versus count
+
+Freeze the run01 parent files using the SHA-256 digests in config.yaml.
+Run run02.py for stages 00-02 together. It checks the parent snapshots,
+retains observations with N >= 3 classified prior calendar years, then
+requires two eligible corn outcomes per field. Preserve the original folds
+and do not replace excluded fields. For every candidate use 73,442 rows,
+17,602 fields and 648 counties. M3 adds X and H = D/N to M0. Compare
+M3 with M2 for share versus count and both with M1 for added information.
+A unit change in H spans 0 to 100 percent. Divide by ten for a ten-point
+change. Remaining unknown prior years stay in every model.
+
+## Original question
+
 Does the number of prior low-tillage years improve SCYM corn yield predictions beyond current tillage alone?
 
 - **Current tillage** $X_{it}=1$ when `tillage_prop_01 > 0.5` and $0$ otherwise for observed years.
@@ -59,12 +73,12 @@ test rows. This estimates predictive value, not a causal adoption effect.
 ## Running the pilot
 
 The Python-only workflow uses Python 3.12.14 and uv.lock. From this directory
-run the local synthetic test and preview the 18 tasks.
+run the local synthetic test and preview the 24 tasks.
 
 ```bash
 bash setup.sh
 .venv/bin/python smoke.py
-.venv/bin/python schedule.py --dry-run --run-id 2026-12-21-run01
+.venv/bin/python schedule.py --dry-run --run-id 2026-12-21-run02
 ```
 
 On Windows use `uv sync --frozen --python 3.12.14` and
@@ -79,7 +93,7 @@ the same Data/ETL paths. Stage 00 verifies the same catalog hashes in either
 case. Use a fresh ID and keep both checkouts fixed while jobs run.
 
 ```bash
-run=2026-12-21-run01
+run=2026-12-21-run02
 .venv/bin/python schedule.py --run-id "$run" --catalog "$CATALOG" --submit --prepare-only
 .venv/bin/python schedule.py --run-id "$run" --status
 # After reviewing validation/input_validation.json and input/*.csv
@@ -89,7 +103,7 @@ run=2026-12-21-run01
 ```
 
 Each model-fold worker runs stages 03-06 sequentially in one Slurm array
-element. Stages 00-02 and 07-08 run separately. Retry failed tasks with
+element. The parent filter and validation share one job. Stages 07-08 run separately. Retry failed tasks with
 `--retry-failed` after the previous jobs finish. Archive verification writes
 `verified.json` in scratch. Keep scratch until verification succeeds.
 

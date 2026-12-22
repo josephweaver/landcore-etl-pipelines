@@ -154,7 +154,6 @@ def test():
     conn.close()
     test_io(raw)
     stage(1)
-    stage(2)
     c = db()
     assert c.execute(
         "select D,unknown_prior,X from 'input/population.parquet' where id='t17_0' and yr=2007"
@@ -166,6 +165,15 @@ def test():
         < 6
     )
     c.close()
+    import shutil
+
+    from run02 import select_panel
+
+    for name in ("population.parquet", "history.parquet"):
+        shutil.copyfile(Path("input") / name, Path("raw") / name)
+    C.pop("expected_population", None)
+    select_panel()
+    stage(2)
     for j in range(len(TASKS)):
         for i in range(3, 7):
             stage(i, j)

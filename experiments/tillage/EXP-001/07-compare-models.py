@@ -54,6 +54,8 @@ def compare():
     summary = summary.join(pd.DataFrame(full).set_index("model"))
     for metric in ["RMSE_test", "MAE_test"]:
         summary[metric + "_vs_M0"] = summary[metric] - summary.loc["M0", metric]
+    for metric in ["RMSE_test", "MAE_test"]:
+        summary[metric + "_vs_M1"] = summary[metric] - summary.loc["M1", metric]
     summary.to_csv("results/model_comparison.csv")
     warns = (
         [read("validation/input_validation.json")]
@@ -67,7 +69,7 @@ def compare():
         pdf.setFont("Helvetica", size)
         pdf.drawString(40, y, s)
 
-    line(748, "EXP-001    /    SCYM corn tillage baseline", 21)
+    line(748, "EXP-001    /    SCYM corn tillage    /    Run 02", 21)
     line(
         714,
         f"{warns[0]['fields']:,} fields     {warns[0]['rows']:,} observations     {warns[0]['counties']} counties",
@@ -84,7 +86,7 @@ def compare():
     )
     for i, (m, r) in enumerate(summary.iterrows()):
         row(
-            630 - i * 22,
+            630 - i * 19,
             [m]
             + [
                 f"{r[k]:.3f}"
@@ -106,13 +108,17 @@ def compare():
     line(532, "AIC and BIC use the full-sample maximum likelihood fits.", 10)
     line(495, "Full-sample contrasts   |   County-clustered 95% intervals", 14)
     y = 465
-    for r in b[b.term.isin(["X", "D"])].itertuples():
-        term = "Current low vs high" if r.term == "X" else "Per prior low year"
+    for r in b[b.term.isin(["X", "D", "H"])].itertuples():
+        term = {
+            "X": "Current low vs high",
+            "D": "Per prior low year",
+            "H": "Prior share, 0 to 100%",
+        }[r.term]
         line(
             y,
             f"{r.model}   {term}     {r.estimate:+.3f}   [{r.lower:+.3f}, {r.upper:+.3f}] bu/ac",
         )
-        y -= 22
+        y -= 17
     line(
         375,
         "All models adjust for July VPD, soil productivity, annual RCI, unknown prior years and state-year.",
@@ -120,7 +126,7 @@ def compare():
     )
     line(
         355,
-        "Contrasts are associations. Recorded management history begins in 2005.",
+        "Associations only. History starts in 2005. At least three observed prior years are required.",
         10,
     )
     delta = summary.loc["M2", "RMSE_test"] - summary.loc["M1", "RMSE_test"]
@@ -129,8 +135,10 @@ def compare():
         f"Adding duration changed test RMSE by {delta:+.4f} bu/ac relative to M1.",
         13,
     )
-    line(277, f"Validation warnings ({len(warnings)})", 13)
-    y = 250
+    share = summary.loc["M3", "RMSE_test"] - summary.loc["M2", "RMSE_test"]
+    line(298, f"M3 minus M2 test RMSE is {share:+.4f} bu/ac. Negative favors M3.", 11)
+    line(265, f"Validation warnings ({len(warnings)})", 13)
+    y = 240
     for w in warnings:
         if y < 40:
             pdf.showPage()
@@ -138,7 +146,11 @@ def compare():
         line(y, w, 10)
         y -= 16
     pdf.save()
-    return {"warnings": warnings, "duration_rmse_delta": float(delta)}
+    return {
+        "warnings": warnings,
+        "duration_rmse_delta": float(delta),
+        "share_vs_count_rmse_delta": float(share),
+    }
 
 
 start()

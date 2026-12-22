@@ -135,9 +135,8 @@ def main():
         return shlex.join([sys.executable, str(next(HERE.glob(f"{i:02d}-*.py")))])
 
     dep = None
-    for i, name in enumerate(["sources", "assembly", "input_validation"]):
-        if dep or not done(name):
-            dep = submit(i, command(i), dep)
+    if not done("input_validation"):
+        dep = submit(2, shlex.join([sys.executable, str(HERE / "run02.py")]))
     if limit == 2:
         return
     tasks = [

@@ -2,6 +2,12 @@ experiment: EXP-001
 states: ['17','18','19','26','27','29','39','46','55']
 years: [2005, 2016]
 minimum_observations: 2
+minimum_history: 3
+expected_population: [73442, 17602, 648]
+parent_run: 2026-12-21-run01
+parent_sha256:
+  population.parquet: e5baabbc0d5afb5924b6e6efbba33d8779417766caf95dcb268e4f9bf37a5ac1
+  history.parquet: 8c9cd012c79263aade114d6d032901bfe4ef3da224fdd8ed9956c3cd855885b2
 fields_per_state: 2000
 threshold: 0.5
 seed: 1234
@@ -10,6 +16,7 @@ models:
   M0: []
   M1: [X]
   M2: [X, D]
+  M3: [X, H]
 controls: [vpd_kpa, nccpi, annual_rci, unknown_prior]
 # Also include state-year intercepts and a Gaussian field random intercept.
 partition: general-short

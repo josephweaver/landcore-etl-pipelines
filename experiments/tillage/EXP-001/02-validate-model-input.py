@@ -45,7 +45,30 @@ def validate():
         and fields.fold.nunique().max() == 1,
         "Field split or minimum count",
     )
-    for st, g in x.drop_duplicates("id").groupby("st"):
+    parent = db().execute("from 'raw/population.parquet'").df()
+    n = parent.yr - lo - parent.unknown_prior
+    valid = parent[n >= C["minimum_history"]]
+    expected = valid[
+        valid.groupby("id").id.transform("size") >= C["minimum_observations"]
+    ]
+    require(
+        x[parent.columns]
+        .reset_index(drop=True)
+        .equals(expected.reset_index(drop=True)),
+        "Changed parent row or fold",
+    )
+    require(
+        (x.N == x.yr - lo - x.unknown_prior).all()
+        and (x.N >= C["minimum_history"]).all(),
+        "Invalid N",
+    )
+    require(np.allclose(x.H, x.D / x.N) and x.H.between(0, 1).all(), "Invalid H")
+    if C.get("expected_population"):
+        require(
+            [len(x), fields.ngroups, x.FIPS.nunique()] == C["expected_population"],
+            "Unexpected population",
+        )
+    for st, g in parent.drop_duplicates("id").groupby("st"):
         require(len(g) <= C["fields_per_state"], "State cap")
         ids = sorted(
             g.id,
@@ -68,6 +91,8 @@ def validate():
         mean_yield=("corn_yield_bu_ac", "mean"),
         low_share=("X", "mean"),
         mean_duration=("D", "mean"),
+        mean_valid=("N", "mean"),
+        mean_proportion=("H", "mean"),
         mean_unknown=("unknown_prior", "mean"),
     ).to_csv("validation/county_year.csv")
     x.describe().to_csv("validation/distributions.csv")
