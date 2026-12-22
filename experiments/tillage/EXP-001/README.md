@@ -137,3 +137,17 @@ soybean-trained mapping for corn, missing history by state and year, and
 the scale of both VPD sources. Inspect extreme yields and coverage losses
 before changing exclusion rules. The pilot uses all finite nonnegative
 yields, including zero. See the [shared procedure](../../README.md).
+
+## Exploratory crop check after Run03
+
+Run crop-check.py from a separate output directory using the same environment.
+Pass the absolute run directory followed by the folder of 87 CSV tiles from
+`gdrive:Data/ETL/field-year-dominate-crop`. The script fingerprints the inputs,
+checks unique matches and uses each retained field once per year, 2008-2016.
+Use [USDA CDL classes](https://www.nass.usda.gov/Research_and_Science/Cropland/Method/cropland.pdf#page=28)
+1 for corn and 5 for soybean. Dominance is the largest pixel count, with ties
+resolved to the smallest code. Repeat the comparison at crop_share >= 0.80.
+Report low tillage among classified years and missingness among all years.
+Paired comparisons give equal weight to fields observed under both crops.
+Use 2013-2016 outcome years for the complete five-lag crop breakdown.
+Crop data do not enter the fitted Run03 models. This check is descriptive.
