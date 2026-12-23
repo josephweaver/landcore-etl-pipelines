@@ -1,0 +1,6 @@
+# Resolve against the catalog commit recorded at submission.
+sources:
+  corn_panel: stage.scym_corn_field_year_v1
+  management: stage.lobell_tillage_field_year_v1
+  geography: stage.yanroy_tile_field_fips_v1
+  rotation: stage.rci_complete_history_v1

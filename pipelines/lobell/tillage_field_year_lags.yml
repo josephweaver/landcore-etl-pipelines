@@ -1,0 +1,28 @@
+project_id: land_core
+
+requires_pipelines:
+  - pipelines/lobell/tillage_field_year_2005_2010.yml
+  - pipelines/lobell/tillage_field_year_2011_2016.yml
+
+vars:
+  dataset_id: stage.lobell_tillage_field_year_lags_v1
+  name: lobell_tillage_field_year_lags
+  workdir: "{env.workdir}/{name}/{sys.now.yymmdd}/{sys.now.hhmmss}-{sys.run.short_id}"
+  logdir: "{workdir}/logs"
+  lobell_dir: "{env.basedir}/data/lobell/tillage"
+  input_csv: "{lobell_dir}/lobell_tillage_field_year.csv"
+  output_csv: "{lobell_dir}/lobell_tillage_field_year_lags_v1.csv"
+  summary_json: "{lobell_dir}/lobell_tillage_field_year_lags_v1.summary.json"
+
+steps:
+  # Run after BOTH year-range jobs; windows may cross the 2010/2011 boundary.
+  - name: "{sys.step.NN}_add_tillage_lag_sums"
+    plugin: exec_script
+    args:
+      script: scripts/model/build_lobell_tillage_lags.py
+      script_args: "--input-csv \"{input_csv}\" --output-csv \"{output_csv}\" --summary-json \"{summary_json}\" --work-dir \"{workdir}\" --verbose"
+      verbose: true
+    resources:
+      mem: "4G"
+      time: "04:00:00"
+    output_var: lobell_tillage_field_year_lags

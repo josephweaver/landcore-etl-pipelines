@@ -7,8 +7,8 @@
 # Neighborhood_fit_chkptstanr.R
 #
 # Purpose:
-# Fit a Gaussian brms model for field-level yield using chkptstanr so a long
-# Stan run can be checkpointed, resumed, and partially summarized if needed.
+# Fit a Gaussian brms model for field-level yield using either uninterrupted
+# centered CmdStan sampling or the legacy resumable chkptstanr sampler.
 #
 # Required inputs:
 # 1. <data_csv>
@@ -16,8 +16,7 @@
 #    least these columns:
 #    - unscaled_yield
 #    - tile_field_ID
-#    - tillage_0_prop
-#    - tillage_1_prop
+#    - tillage_prop_01
 #    - nccpi3corn
 #    - vpdmax_7
 #    - year
@@ -38,6 +37,14 @@
 # 11. [reset]
 # 12. [wall_clock_limit_seconds]
 # 13. [wall_clock_margin_seconds]
+# 14. [model_variant]
+# 15. [year_reference]
+# 16. [year_effect]
+# 17. [year_trend_origin]
+# 18. [data_scope]
+# 19. [focal_fips]
+# 20. [adapt_delta]
+# 21. [sampling_mode]: checkpointed (legacy default) or direct_centered
 #
 # Main outputs:
 # - output_model_rds when all checkpoints are complete
@@ -66,7 +73,6 @@
 library(tidyverse)
 library(brms)
 library(cmdstanr)
-library(chkptstanr)
 library(posterior)
 library(jsonlite)
 
@@ -79,7 +85,8 @@ if (length(args) < 2) {
       "Usage:",
       "Rscript Neighborhood_fit_chkptstanr.R <data_csv> <checkpoint_dir> [output_model_rds] [fit_summary_json]",
       "[iter_warmup] [iter_sampling] [iter_per_chkpt] [chains] [seed] [stop_after] [reset]",
-      "[wall_clock_limit_seconds] [wall_clock_margin_seconds]"
+      "[wall_clock_limit_seconds] [wall_clock_margin_seconds] [model_variant] [year_reference] [year_effect] [year_trend_origin]",
+      "[data_scope] [focal_fips] [adapt_delta] [sampling_mode]"
     )
   )
 }
@@ -97,9 +104,65 @@ stop_after <- if (length(args) >= 10 && nzchar(args[10])) as.integer(args[10]) e
 reset <- if (length(args) >= 11) as.logical(as.integer(args[11])) else FALSE
 wall_clock_limit_seconds <- if (length(args) >= 12 && nzchar(args[12])) as.integer(args[12]) else NULL
 wall_clock_margin_seconds <- if (length(args) >= 13 && nzchar(args[13])) as.integer(args[13]) else 600L
+model_variant <- if (length(args) >= 14 && nzchar(args[14])) args[14] else "annual"
+if (!model_variant %in% c("annual", "within_between", "within_between_vpd")) {
+  stop("model_variant must be one of: annual, within_between, within_between_vpd")
+}
+year_reference <- if (length(args) >= 15 && nzchar(args[15])) as.integer(args[15]) else 2016L
+if (is.na(year_reference)) {
+  stop("year_reference must be an integer year")
+}
+year_effect <- if (length(args) >= 16 && nzchar(args[16])) args[16] else "fixed"
+if (!year_effect %in% c("fixed", "trend", "random", "random_trend")) {
+  stop("year_effect must be one of: fixed, trend, random, random_trend")
+}
+year_trend_origin <- if (length(args) >= 17 && nzchar(args[17])) as.integer(args[17]) else 2005L
+if (is.na(year_trend_origin)) {
+  stop("year_trend_origin must be an integer year")
+}
+data_scope <- if (length(args) >= 18 && nzchar(args[18])) args[18] else "neighborhood"
+if (!data_scope %in% c("neighborhood", "focal")) {
+  stop("data_scope must be one of: neighborhood, focal")
+}
+focal_fips <- if (length(args) >= 19 && nzchar(args[19])) args[19] else NULL
+if (data_scope == "focal" && is.null(focal_fips)) {
+  stop("focal_fips is required when data_scope=focal")
+}
+focal_fips_int <- if (is.null(focal_fips)) NULL else suppressWarnings(as.integer(focal_fips))
+if (data_scope == "focal" && is.na(focal_fips_int)) {
+  stop("focal_fips must be an integer FIPS code")
+}
+adapt_delta <- if (length(args) >= 20 && nzchar(args[20])) as.numeric(args[20]) else 0.90
+if (is.na(adapt_delta) || adapt_delta <= 0 || adapt_delta >= 1) {
+  stop("adapt_delta must be a number strictly between 0 and 1")
+}
+sampling_mode <- if (length(args) >= 21 && nzchar(args[21])) args[21] else "checkpointed"
+if (!sampling_mode %in% c("checkpointed", "direct_centered")) {
+  stop("sampling_mode must be checkpointed or direct_centered")
+}
+if (sampling_mode == "direct_centered") {
+  if (year_effect %in% c("random", "random_trend")) {
+    stop("direct_centered currently supports fixed or trend year effects only")
+  }
+  if (!is.null(stop_after) || reset) {
+    stop("direct_centered requires a fresh output directory and does not accept stop_after/reset")
+  }
+  if (any(!is.finite(c(iter_warmup, iter_sampling, chains))) ||
+      iter_warmup < 1L || iter_sampling < 4L || chains < 2L) {
+    stop("direct_centered requires positive warmup, at least 4 sampling iterations and 2 chains")
+  }
+  if (length(list.files(checkpoint_dir, all.files = TRUE, no.. = TRUE)) ||
+      file.exists(output_model_rds) || file.exists(fit_summary_json)) {
+    stop("direct_centered refuses existing outputs; use a fresh fit_root for a new run")
+  }
+}
 
 # chkptstanr saves progress in chunks, so we can resume a long Stan run later.
 expected_checkpoints <- as.integer(ceiling((iter_warmup + iter_sampling) / iter_per_chkpt))
+if (sampling_mode == "direct_centered") expected_checkpoints <- NULL
+completed_checkpoints <- NULL
+direct_diagnostics <- NULL
+response_offset <- 0
 status_file <- file.path(checkpoint_dir, "run_status.txt")
 checkpoint_file <- file.path(checkpoint_dir, "checkpoint.json")
 target_iter <- iter_warmup + iter_sampling
@@ -159,68 +222,161 @@ set_cmdstan_path(cmdstan_path_to_use)
 
 this_df <- read_csv(dat_path, show_col_types = FALSE)
 
-# These are the fixed-effect terms included in the regression.
-# Interaction terms are written the way brms expects them in the formula.
-model_covars <- c(
-  "tillage_0_prop",
-  "tillage_1_prop",
-  "nccpi3corn",
-  "vpdmax_7",
-  "tillage_0_prop*vpdmax_7",
-  "tillage_1_prop*vpdmax_7",
-  "tillage_0_prop*nccpi3corn",
-  "tillage_1_prop*nccpi3corn",
-  "year"
+input_row_count <- nrow(this_df)
+if (data_scope == "focal") {
+  if (!"FIPS" %in% colnames(this_df)) {
+    stop("input data must contain FIPS when data_scope=focal")
+  }
+  this_df <- this_df %>%
+    filter(as.integer(FIPS) == focal_fips_int)
+  if (nrow(this_df) == 0) {
+    stop("input data has zero rows for focal_fips=", focal_fips)
+  }
+}
+
+year_covars <- switch(
+  year_effect,
+  fixed = "year_factor",
+  trend = "year_trend",
+  random = character(0),
+  random_trend = "year_trend"
 )
 
-# Match the older neighborhood scripts by using informed priors for the
-# main effects while leaving interactions on the default brms priors.
-priors_unscaled <- data.frame(
-  parameter = c("year", "tillage_0_prop", "tillage_1_prop", "nccpi3corn", "vpdmax_7"),
-  scalar_par = c("year", "tillage_0_prop", "tillage_1_prop", "nccpi3corn", "vpdmax_7"),
-  linear_effect_yieldscale = c(15, 26, 26, 1150, -20)
-)
+# These are the fixed-effect terms included in the regression. The optional
+# within_between variants follow the original RiskModel approach: they separate
+# persistent between-field tillage differences from annual within-field changes.
+# The within_between_vpd variant additionally decomposes VPD into its field mean
+# and annual deviation. NCCPI remains a between-field predictor because it is
+# time-invariant within the source fields.
+if (model_variant == "within_between_vpd") {
+  model_covars <- c(c(
+    "mean_tillage_prop_01",
+    "within_tillage_prop_01",
+    "nccpi3corn",
+    "mean_vpdmax_7",
+    "within_vpdmax_7",
+    "within_tillage_prop_01:vpdmax_7",
+    "mean_tillage_prop_01:vpdmax_7",
+    "mean_tillage_prop_01:nccpi3corn"
+  ), year_covars)
+  priors_unscaled <- data.frame(
+    parameter = c(
+      "mean_tillage_prop_01",
+      "within_tillage_prop_01",
+      "nccpi3corn",
+      "mean_vpdmax_7",
+      "within_vpdmax_7"
+    ),
+    scalar_par = c("tillage_prop_01", "tillage_prop_01", "nccpi3corn", "vpdmax_7", "vpdmax_7"),
+    linear_effect_yieldscale = c(26, 26, 1150, -20, -20)
+  )
+} else if (model_variant == "within_between") {
+  model_covars <- c(c(
+    "mean_tillage_prop_01",
+    "within_tillage_prop_01",
+    "nccpi3corn",
+    "vpdmax_7",
+    "within_tillage_prop_01*vpdmax_7",
+    "mean_tillage_prop_01*vpdmax_7",
+    "mean_tillage_prop_01*nccpi3corn"
+  ), year_covars)
+  priors_unscaled <- data.frame(
+    parameter = c("mean_tillage_prop_01", "within_tillage_prop_01", "nccpi3corn", "vpdmax_7"),
+    scalar_par = c("tillage_prop_01", "tillage_prop_01", "nccpi3corn", "vpdmax_7"),
+    linear_effect_yieldscale = c(26, 26, 1150, -20)
+  )
+} else {
+  model_covars <- c(c(
+    "tillage_prop_01",
+    "nccpi3corn",
+    "vpdmax_7",
+    "tillage_prop_01*vpdmax_7",
+    "tillage_prop_01*nccpi3corn"
+  ), year_covars)
+  priors_unscaled <- data.frame(
+    parameter = c("tillage_prop_01", "nccpi3corn", "vpdmax_7"),
+    scalar_par = c("tillage_prop_01", "nccpi3corn", "vpdmax_7"),
+    linear_effect_yieldscale = c(26, 1150, -20)
+  )
+}
+
+if (year_effect %in% c("trend", "random_trend")) {
+  priors_unscaled <- bind_rows(
+    priors_unscaled,
+    data.frame(
+      parameter = "year_trend",
+      scalar_par = "year_trend",
+      linear_effect_yieldscale = 15
+    )
+  )
+}
 
 # Keep the original scaling values so priors can roughly match the scale
 # of each main-effect predictor before standardization.
 this_scaling_factors <- data.frame(
-  param = c("tillage_0_prop", "tillage_1_prop", "nccpi3corn", "vpdmax_7", "year"),
+  param = c("tillage_prop_01", "nccpi3corn", "vpdmax_7", "year_trend"),
   mean = c(
-    mean(this_df$tillage_0_prop),
-    mean(this_df$tillage_1_prop),
+    mean(this_df$tillage_prop_01),
     mean(this_df$nccpi3corn),
     mean(this_df$vpdmax_7),
-    0
+    year_trend_origin
   ),
   sd = c(
-    sd(this_df$tillage_0_prop),
-    sd(this_df$tillage_1_prop),
+    sd(this_df$tillage_prop_01),
     sd(this_df$nccpi3corn),
     sd(this_df$vpdmax_7),
     1
   )
 )
 
+available_years <- sort(unique(as.integer(this_df$year[!is.na(this_df$year)])))
+if (year_effect == "fixed" && !year_reference %in% available_years) {
+  stop(
+    "year_reference ", year_reference,
+    " is absent from the input data; available years: ",
+    paste(available_years, collapse = ", ")
+  )
+}
+
 # Standardizing numeric predictors usually makes HMC sampling more stable.
-# Year is re-centered so the intercept is interpretable near the first study year.
-this_county_dat <- this_df %>%
-  mutate(
-    tillage_0_prop = as.numeric(scale(tillage_0_prop)),
-    tillage_1_prop = as.numeric(scale(tillage_1_prop)),
-    nccpi3corn = as.numeric(scale(nccpi3corn)),
-    vpdmax_7 = as.numeric(scale(vpdmax_7)),
-    year = as.numeric(year - 2010)
-  ) %>%
-  drop_na(
-    unscaled_yield,
-    tile_field_ID,
-    tillage_0_prop,
-    tillage_1_prop,
-    nccpi3corn,
-    vpdmax_7,
-    year
-  ) %>%
-  ungroup()
+if (model_variant %in% c("within_between", "within_between_vpd")) {
+  this_county_dat <- this_df %>%
+    drop_na(unscaled_yield, tile_field_ID, tillage_prop_01, nccpi3corn, vpdmax_7, year) %>%
+    mutate(
+      tillage_prop_01 = as.numeric(scale(tillage_prop_01)),
+      nccpi3corn = as.numeric(scale(nccpi3corn)),
+      vpdmax_7 = as.numeric(scale(vpdmax_7)),
+      year_factor = if (year_effect == "fixed") relevel(factor(year), ref = as.character(year_reference)) else factor(year),
+      year_trend = as.numeric(year - year_trend_origin)
+    ) %>%
+    group_by(tile_field_ID) %>%
+    mutate(
+      mean_tillage_prop_01 = mean(tillage_prop_01),
+      within_tillage_prop_01 = tillage_prop_01 - mean_tillage_prop_01
+    ) %>%
+    ungroup()
+} else {
+  this_county_dat <- this_df %>%
+    drop_na(unscaled_yield, tile_field_ID, tillage_prop_01, nccpi3corn, vpdmax_7, year) %>%
+    mutate(
+      tillage_prop_01 = as.numeric(scale(tillage_prop_01)),
+      nccpi3corn = as.numeric(scale(nccpi3corn)),
+      vpdmax_7 = as.numeric(scale(vpdmax_7)),
+      year_factor = if (year_effect == "fixed") relevel(factor(year), ref = as.character(year_reference)) else factor(year),
+      year_trend = as.numeric(year - year_trend_origin)
+    ) %>%
+    ungroup()
+}
+
+if (model_variant == "within_between_vpd") {
+  this_county_dat <- this_county_dat %>%
+    group_by(tile_field_ID) %>%
+    mutate(
+      mean_vpdmax_7 = mean(vpdmax_7),
+      within_vpdmax_7 = vpdmax_7 - mean_vpdmax_7
+    ) %>%
+    ungroup()
+}
 
 if (nrow(this_county_dat) == 0) {
   stop("county data has zero rows after dropping NA model fields")
@@ -228,12 +384,16 @@ if (nrow(this_county_dat) == 0) {
 
 # The model uses field-level random intercepts so repeated observations from the
 # same field can share information without being treated as independent.
+random_terms <- c("(1 | tile_field_ID)")
+if (year_effect %in% c("random", "random_trend")) {
+  random_terms <- c(random_terms, "(1 | year_factor)")
+}
+
 formula <- brms::bf(
   as.formula(
     paste0(
       "unscaled_yield ~ ",
-      paste(model_covars, collapse = " + "),
-      " + (1 | tile_field_ID)"
+      paste(c(model_covars, random_terms), collapse = " + ")
     )
   )
 )
@@ -265,7 +425,14 @@ message("Checkpoint dir: ", checkpoint_dir)
 message("Output model path: ", output_model_rds)
 message("Fit summary path: ", fit_summary_json)
 message(
-  "Config: iter_warmup=", iter_warmup,
+  "Config: model_variant=", model_variant,
+  ", data_scope=", data_scope,
+  ", focal_fips=", if (is.null(focal_fips)) "" else focal_fips,
+  ", adapt_delta=", adapt_delta,
+  ", year_reference=", year_reference,
+  ", year_effect=", year_effect,
+  ", year_trend_origin=", year_trend_origin,
+  ", iter_warmup=", iter_warmup,
   ", iter_sampling=", iter_sampling,
   ", iter_per_chkpt=", iter_per_chkpt,
   ", chains=", chains,
@@ -280,12 +447,28 @@ message("Expected checkpoints: ", expected_checkpoints)
 write_fit_summary <- function(status_text, final_fit_path = NULL, partial_draws_path = NULL, partial_summary_path = NULL) {
   fit_summary <- list(
     input_csv = normalizePath(dat_path, winslash = "/", mustWork = FALSE),
+    input_md5 = unname(tools::md5sum(dat_path)),
     checkpoint_dir = normalizePath(checkpoint_dir, winslash = "/", mustWork = FALSE),
     output_model_rds = normalizePath(output_model_rds, winslash = "/", mustWork = FALSE),
     fit_summary_json = normalizePath(fit_summary_json, winslash = "/", mustWork = FALSE),
     row_count = nrow(this_county_dat),
+    input_row_count = input_row_count,
     unique_tile_field_count = dplyr::n_distinct(this_county_dat$tile_field_ID),
     focal_fips = sort(unique(this_county_dat$FIPS)),
+    model_variant = model_variant,
+    sampling_mode = sampling_mode,
+    response_offset = response_offset,
+    diagnostics = direct_diagnostics,
+    data_scope = data_scope,
+    requested_focal_fips = focal_fips,
+    adapt_delta = adapt_delta,
+    chains = chains,
+    iter_warmup = iter_warmup,
+    iter_sampling = iter_sampling,
+    seed = seed,
+    year_reference = year_reference,
+    year_effect = year_effect,
+    year_trend_origin = year_trend_origin,
     model_covars = model_covars,
     scaling = this_scaling_factors,
     completed_checkpoints = completed_checkpoints,
@@ -294,14 +477,49 @@ write_fit_summary <- function(status_text, final_fit_path = NULL, partial_draws_
     final_fit_path = if (is.null(final_fit_path)) NULL else normalizePath(final_fit_path, winslash = "/", mustWork = FALSE),
     partial_draws_path = if (is.null(partial_draws_path)) NULL else normalizePath(partial_draws_path, winslash = "/", mustWork = FALSE),
     partial_summary_path = if (is.null(partial_summary_path)) NULL else normalizePath(partial_summary_path, winslash = "/", mustWork = FALSE),
-    note = "Checkpointed neighborhood fit uses tillage proportion covariates in place of the older RCI terms."
+    note = paste0(
+      sampling_mode, " neighborhood fit uses model_variant=", model_variant,
+      ", year_effect=", year_effect,
+      ", and data_scope=", data_scope, "."
+    )
   )
   write_json(fit_summary, fit_summary_json, auto_unbox = TRUE, pretty = TRUE)
 }
 
-# stop_after controls how far chkptstanr is allowed to run in this invocation.
-# We increase it one checkpoint at a time so long jobs can stop cleanly near the
-# scheduler wall-clock limit and resume later.
+if (sampling_mode == "direct_centered") {
+  script_file <- sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE)[1])
+  source(file.path(dirname(normalizePath(script_file)), "direct_centered_fit.R"))
+  write_checkpoint("running", 0L)
+  write_status("running uninterrupted sampling")
+  tryCatch({
+    result <- fit_direct_centered(formula, this_county_dat, prior, checkpoint_dir,
+                                  chains, iter_warmup, iter_sampling, seed, adapt_delta)
+    response_offset <- result$response_offset
+    direct_diagnostics <- result$diagnostics
+    saveRDS(result$fit, file.path(checkpoint_dir, "fit.rds"))
+    saveRDS(result$fit, output_model_rds)
+    readr::write_csv(
+      as_tibble(as.data.frame(summary(result$fit)$fixed), rownames = "term"),
+      file.path(checkpoint_dir, "fit_summary.csv")
+    )
+    write_fit_summary("process complete.", final_fit_path = output_model_rds)
+    write_checkpoint("complete", target_iter)
+    write_status("process complete.")
+  },
+    error = function(e) {
+      write_checkpoint("failed", 0L)
+      write_status(paste("failed:", conditionMessage(e)))
+      write_fit_summary(paste("failed:", conditionMessage(e)))
+      stop(e)
+    }
+  )
+  quit(save = "no", status = 0L)
+}
+
+library(chkptstanr)
+# stop_after is a hard iteration cap for this invocation. This permits a
+# warmup-only invocation (for example, stop_after == iter_warmup) whose saved
+# Stan state can be resumed by a later invocation.
 current_stop_after <- if (is.null(stop_after)) expected_checkpoints * iter_per_chkpt else stop_after
 fit <- NULL
 repeat {
@@ -327,7 +545,7 @@ repeat {
       parallel_chains = min(chains, 4L),
       threads_per = 1L,
       chkpt_progress = TRUE,
-      control = list(adapt_delta = 0.90, max_treedepth = 10),
+      control = list(adapt_delta = adapt_delta, max_treedepth = 10),
       seed = seed,
       stop_after = next_stop_after,
       reset = reset,
@@ -345,6 +563,10 @@ repeat {
   }
   completed_checkpoints <- length(list.files(file.path(checkpoint_dir, "cp_info"), pattern = "^cp_info_[0-9]+\\.rds$", full.names = TRUE))
   if (completed_checkpoints >= expected_checkpoints) {
+    break
+  }
+  if (!is.null(stop_after)) {
+    message("Reached explicit stop_after cap for this invocation.")
     break
   }
   if (should_stop_for_time()) {

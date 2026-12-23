@@ -1,0 +1,40 @@
+project_id: land_core
+requires_pipelines:
+  - ../../../shared-etl-pipelines/pipelines/tiger/county.yml
+
+vars:
+  dataset_id: serve.tiger_county_geojson_v1
+  name: tiger_county_geojson
+  workdir: "{env.workdir}/{name}/{sys.now.yymmdd}/{sys.now.hhmmss}-{sys.run.short_id}"
+  logdir: "{workdir}/logs"
+  county_path: "{env.basedir}/data/tiger/county/extract/tl_2025_us_county.shp"
+  output_geojson: "{env.basedir}/data/tiger/county/serve/counties_2025.geojson"
+  target_crs: EPSG:4326
+  upload_geojson_to_gdrive: true
+  gdrive_remote: gdrive
+  # Sibling of the Yanroy per-tile field GeoJSON folder.
+  gdrive_dst_dir: Data/ETL/serve/tiger-counties-geojson
+
+steps:
+  - name: "{sys.step.NN}_export_county_geojson"
+    plugin: geo/geo_vector_reproject
+    args:
+      input_path: "{county_path}"
+      output_path: "{output_geojson}"
+      target_crs: "{target_crs}"
+      driver: GeoJSON
+      keep_fields: STATEFP,COUNTYFP,GEOID,NAME,NAMELSAD
+      overwrite: true
+      verbose: true
+    output_var: county_geojson
+
+  - name: "{sys.step.NN}_upload_county_geojson_to_gdrive"
+    when: upload_geojson_to_gdrive
+    plugin: gdrive_upload
+    args:
+      input_path: "{output_geojson}"
+      remote: "{gdrive_remote}"
+      dst: "{gdrive_dst_dir}"
+      no_clobber: false
+      verbose: true
+    output_var: county_geojson_upload
